@@ -1,0 +1,5 @@
+sounddevice
+numpy
+websocket-client
+pyyaml
+aubio; python_version < "3.12"

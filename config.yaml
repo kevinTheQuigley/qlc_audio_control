@@ -1,0 +1,40 @@
+qlc:
+  host: localhost
+  port: 9999
+audio:
+  device: 24
+  samplerate: 48000
+  hop_size: 512
+  channels: 1
+bands:
+  sub_bass:
+  - 20
+  - 60
+  bass:
+  - 60
+  - 200
+  mids:
+  - 200
+  - 2000
+  highs:
+  - 2000
+  - 16000
+thresholds:
+  auto_calibrate: true
+  drop: 0.75
+  build: 0.5
+  ambient: 0.0
+scene_change_cooldown: 2.0
+phrase_sync:
+  beats_per_bar: 4
+  bars_per_phrase: 16
+  big_change_delta: 0.2
+  reanchor_lockout_beats: 64
+scenes:
+  ambient: 1
+  build: 2
+  drop: 3
+  strobe: 4
+strobe:
+  enabled: true
+  every_n_beats: 8
