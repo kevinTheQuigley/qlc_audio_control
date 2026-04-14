@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 from contextlib import contextmanager
-from typing import Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import numpy as np
 import sounddevice as sd
@@ -221,10 +221,26 @@ class AudioAnalyser:
     def stop(self) -> None:
         self._stop_event.set()
 
+    def _clamp_stream_channels(
+        self, stream_kwargs: Dict[str, Any], max_in: int | None
+    ) -> None:
+        requested = int(stream_kwargs["channels"])
+        if max_in is None:
+            return
+        clamped = max(1, min(requested, max_in))
+        if clamped != requested:
+            LOGGER.warning(
+                "Channels %s exceeds device max_input_channels %s; using %s.",
+                requested,
+                max_in,
+                clamped,
+            )
+        stream_kwargs["channels"] = clamped
+
     @contextmanager
-    def _open_input_stream(self, callback: Callable) -> sd.InputStream:
-        """Open input stream and auto-fallback to device default sample rate."""
-        stream_kwargs = {
+    def _open_input_stream(self, callback: Callable) -> Iterator[sd.InputStream]:
+        """Open input stream; clamp channels, retry on channel errors, fallback sample rate."""
+        stream_kwargs: Dict[str, Any] = {
             "samplerate": self.samplerate,
             "blocksize": self.hop_size,
             "device": self.device,
@@ -232,11 +248,28 @@ class AudioAnalyser:
             "dtype": "float32",
             "callback": callback,
         }
+        max_in = self._get_device_max_input_channels()
+        self._clamp_stream_channels(stream_kwargs, max_in)
+
         try:
             with sd.InputStream(**stream_kwargs) as stream:
+                self.channels = int(stream_kwargs["channels"])
                 yield stream
-                return
         except Exception as exc:  # pylint: disable=broad-except
+            if self._is_invalid_channel_count_error(exc) and max_in is not None:
+                alt = max_in
+                if int(stream_kwargs["channels"]) != alt:
+                    LOGGER.warning(
+                        "Input rejected channels=%s; retrying with channels=%s (%s)",
+                        stream_kwargs["channels"],
+                        alt,
+                        exc,
+                    )
+                    stream_kwargs["channels"] = alt
+                    with sd.InputStream(**stream_kwargs) as stream:
+                        self.channels = alt
+                        yield stream
+                    return
             error_text = str(exc).lower()
             if "invalid sample rate" not in error_text:
                 raise
@@ -253,10 +286,29 @@ class AudioAnalyser:
             self._freqs = np.fft.rfftfreq(self.hop_size, d=1.0 / self.samplerate)
             if self._use_aubio and aubio is not None:
                 win_size = self.hop_size * 4
-                self._tempo = aubio.tempo("default", win_size, self.hop_size, self.samplerate)
+                self._tempo = aubio.tempo(
+                    "default", win_size, self.hop_size, self.samplerate
+                )
             stream_kwargs["samplerate"] = self.samplerate
-            with sd.InputStream(**stream_kwargs) as stream:
-                yield stream
+            try:
+                with sd.InputStream(**stream_kwargs) as stream:
+                    self.channels = int(stream_kwargs["channels"])
+                    yield stream
+            except Exception as exc2:  # pylint: disable=broad-except
+                if self._is_invalid_channel_count_error(exc2) and max_in is not None:
+                    alt = max_in
+                    if int(stream_kwargs["channels"]) != alt:
+                        LOGGER.warning(
+                            "After sample-rate fix, retrying with channels=%s (%s)",
+                            alt,
+                            exc2,
+                        )
+                        stream_kwargs["channels"] = alt
+                        with sd.InputStream(**stream_kwargs) as stream:
+                            self.channels = alt
+                            yield stream
+                        return
+                raise
 
     def _get_device_default_samplerate(self) -> float | None:
         try:
@@ -267,3 +319,21 @@ class AudioAnalyser:
         except Exception as exc:  # pylint: disable=broad-except
             LOGGER.warning("Could not query device default sample rate: %s", exc)
         return None
+
+    def _get_device_max_input_channels(self) -> int | None:
+        try:
+            info = sd.query_devices(self.device, "input")
+            m = int(info.get("max_input_channels", 0))
+            return m if m > 0 else None
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.warning("Could not query device max_input_channels: %s", exc)
+            return None
+
+    @staticmethod
+    def _is_invalid_channel_count_error(exc: BaseException) -> bool:
+        text = str(exc).lower()
+        return (
+            "-9998" in text
+            or "invalid number of channels" in text
+            or "invalid channel" in text
+        )

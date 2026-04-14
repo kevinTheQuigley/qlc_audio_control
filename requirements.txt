@@ -1,5 +1,16 @@
+# Install with the same interpreter you use to run main.py, and avoid a global
+# PYTHONPATH pointing at another Python's site-packages (breaks venv + aiohttp).
 sounddevice
 numpy
 websocket-client
 pyyaml
+# Visualizer: aiohttp plus explicit deps so a partial install cannot omit wheels (e.g. multidict).
+aiohttp>=3.9.0
+multidict>=6.0
+yarl>=1.12.0
+frozenlist>=1.1.1
+aiosignal>=1.3.1
+aiohappyeyeballs>=2.3.0
+attrs>=17.3.0
+propcache>=0.2.0
 aubio; python_version < "3.12"

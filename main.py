@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Dict
@@ -21,6 +22,24 @@ def setup_logging() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    )
+
+
+def warn_if_pythonpath() -> None:
+    """PYTHONPATH can prepend another Python's site-packages and break venv imports."""
+    raw = os.environ.get("PYTHONPATH")
+    if not raw or not str(raw).strip():
+        return
+    logger = logging.getLogger(__name__)
+    preview = str(raw).strip()
+    if len(preview) > 120:
+        preview = preview[:117] + "..."
+    logger.warning(
+        "PYTHONPATH is set (%s). That path is searched before your venv and can "
+        "cause missing modules (e.g. multidict) or wrong package versions. "
+        "For this project, unset it for the session: in PowerShell run "
+        "$env:PYTHONPATH = $null",
+        preview,
     )
 
 
@@ -62,6 +81,40 @@ def resolve_audio_device(config: Dict, analyser: AudioAnalyser) -> None:
     logger.info("Saved audio.device=%r to %s", selected, CONFIG_PATH)
 
 
+def print_visual_input_banner(config: Dict) -> None:
+    """Print which audio capture device is selected (shown as Visual Input)."""
+    import sounddevice as sd
+
+    dev = config["audio"].get("device")
+    line: str
+    if dev is None:
+        line = "Visual Input = (not configured)"
+    else:
+        try:
+            info = sd.query_devices(dev, "input")
+        except Exception as exc:  # pylint: disable=broad-except
+            line = f"Visual Input = {dev!r} (could not query: {exc})"
+        else:
+            name = str(info.get("name", "?"))
+            if isinstance(dev, int):
+                idx: object = dev
+            else:
+                idx = dev
+                devices = sd.query_devices()
+                for i, d in enumerate(devices):
+                    if (
+                        int(d.get("max_input_channels", 0)) > 0
+                        and str(d.get("name", "")) == name
+                    ):
+                        idx = i
+                        break
+            line = f"Visual Input = {idx} [{name}]"
+
+    print("=========================")
+    print(line)
+    print("=========================")
+
+
 def print_functions(qlc_client: QLCClient) -> None:
     logger = logging.getLogger(__name__)
     # QLC+ may need a moment after socket connect before returning functions.
@@ -77,6 +130,7 @@ def print_functions(qlc_client: QLCClient) -> None:
 def main() -> int:
     setup_logging()
     logger = logging.getLogger(__name__)
+    warn_if_pythonpath()
 
     try:
         config = load_config(CONFIG_PATH)
@@ -90,6 +144,8 @@ def main() -> int:
     except Exception as exc:  # pylint: disable=broad-except
         logger.error("Audio device setup failed: %s", exc)
         return 1
+
+    print_visual_input_banner(config)
 
     qlc_cfg = config["qlc"]
     qlc_client = QLCClient(qlc_cfg["host"], int(qlc_cfg["port"]))
@@ -105,6 +161,42 @@ def main() -> int:
         print_functions(qlc_client)
 
     scene_controller = SceneController(qlc_client, config)
+
+    viz_stop = None
+    viz_cfg = config.get("visualizer") or {}
+    if viz_cfg.get("enabled", True):
+        _viz_host = str(viz_cfg.get("host", "127.0.0.1"))
+        _viz_port = int(viz_cfg.get("port", 8765))
+        try:
+            from visualizer_server import start_visualizer_server_thread
+
+            _, viz_stop = start_visualizer_server_thread(
+                scene_controller.get_visualizer_snapshot,
+                scene_controller.submit_visualizer_command,
+                _viz_host,
+                _viz_port,
+            )
+            logger.info(
+                "Visualizer enabled at http://%s:%s/ (WebSocket /ws)",
+                _viz_host,
+                _viz_port,
+            )
+        except ImportError as exc:
+            req = Path(__file__).resolve().parent / "requirements.txt"
+            logger.warning(
+                "Visualizer disabled (%s). Install deps for this interpreter: "
+                "%s -m pip install -r %s",
+                exc,
+                sys.executable,
+                req,
+            )
+        except OSError as exc:
+            logger.warning(
+                "Visualizer could not listen on %s:%s — %s",
+                _viz_host,
+                _viz_port,
+                exc,
+            )
 
     if config["thresholds"].get("auto_calibrate", True):
         try:
@@ -139,6 +231,8 @@ def main() -> int:
         return 1
     finally:
         analyser.stop()
+        if viz_stop is not None:
+            viz_stop.set()
         print()
         qlc_client.stop_all_scenes([int(v) for v in config["scenes"].values()])
         qlc_client.close()

@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>QLC Audio Control — Visualizer</title>
+    <link rel="stylesheet" href="/static/visualizer.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <h1>QLC Audio Control</h1>
+        <p class="sub">Live analysis and scene state</p>
+        <div class="conn" id="conn">Connecting…</div>
+      </header>
+
+      <section class="panel beats-panel">
+        <h2>Beats</h2>
+        <div class="beat-big">
+          <span class="beat-label">Phrase</span>
+          <span class="beat-value" id="beatPhrase">0</span>
+        </div>
+        <div class="beat-row">
+          <span>Absolute <strong id="beatAbs">0</strong></span>
+          <span>BPM <strong id="bpm">0</strong></span>
+          <span class="beat-flash" id="beatFlash" aria-hidden="true">&#9834;</span>
+        </div>
+        <div class="phrase-bar-wrap">
+          <div class="phrase-bar" id="phraseBar"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Phrase &amp; re-anchor</h2>
+        <label class="toggle">
+          <input type="checkbox" id="autoReanchorToggle" checked />
+          <span
+            >Automatic re-anchor (bass transients). Off = phrase only moves when you
+            press Re-anchor.</span>
+        </label>
+        <div class="lockout-row">
+          <label class="lockout-label" for="lockoutBeats"
+            >Re-anchor lockout (beats)</label>
+          <input
+            type="number"
+            id="lockoutBeats"
+            class="lockout-input"
+            min="1"
+            max="512"
+            step="1"
+            value="64"
+          />
+          <span class="hint-inline">Min beats between <em>automatic</em> re-anchors</span>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Scenes</h2>
+        <label class="toggle">
+          <input type="checkbox" id="switchToggle" checked />
+          <span
+            >For <strong>strobe</strong> only: also fire a strobe pulse when re-anchoring.
+            Ambient / build / drop always switch.</span>
+        </label>
+        <ul class="scene-list" id="sceneList"></ul>
+      </section>
+
+      <section class="panel">
+        <h2>Band energy</h2>
+        <div class="bands" id="bands"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Phrase votes</h2>
+        <p class="hint">Ambient / build / drop tallies since last phrase reset</p>
+        <div class="votes" id="votes"></div>
+      </section>
+    </div>
+    <script src="/static/app.js?v=3"></script>
+  </body>
+</html>
