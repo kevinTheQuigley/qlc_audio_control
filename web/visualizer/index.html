@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>QLC Audio Control — Visualizer</title>
-    <link rel="stylesheet" href="/static/visualizer.css" />
+    <link rel="stylesheet" href="/static/visualizer.css">
   </head>
   <body>
     <div class="app">
@@ -33,7 +33,7 @@
       <section class="panel">
         <h2>Phrase &amp; re-anchor</h2>
         <label class="toggle">
-          <input type="checkbox" id="autoReanchorToggle" checked />
+          <input type="checkbox" id="autoReanchorToggle" checked>
           <span
             >Automatic re-anchor (bass transients). Off = phrase only moves when you
             press Re-anchor.</span>
@@ -49,7 +49,7 @@
             max="512"
             step="1"
             value="64"
-          />
+          >
           <span class="hint-inline">Min beats between <em>automatic</em> re-anchors</span>
         </div>
       </section>
@@ -57,12 +57,32 @@
       <section class="panel">
         <h2>Scenes</h2>
         <label class="toggle">
-          <input type="checkbox" id="switchToggle" checked />
+          <input type="checkbox" id="switchToggle" checked>
           <span
             >For <strong>strobe</strong> only: also fire a strobe pulse when re-anchoring.
             Ambient / build / drop always switch.</span>
         </label>
         <ul class="scene-list" id="sceneList"></ul>
+      </section>
+
+      <section class="panel">
+        <h2>Drop beat timing</h2>
+        <p class="hint">Shift when the flash fires relative to the detected beat. Drop scenes only.</p>
+        <div class="offset-row">
+          <span class="offset-edge-label">Earlier</span>
+          <input
+            type="range"
+            id="dropOffsetSlider"
+            min="-60"
+            max="60"
+            step="1"
+            value="0"
+          >
+          <span class="offset-edge-label offset-edge-right">Later</span>
+        </div>
+        <div class="offset-val-row">
+          <span class="offset-val" id="dropOffsetVal">0.00 s</span>
+        </div>
       </section>
 
       <section class="panel">
@@ -76,6 +96,6 @@
         <div class="votes" id="votes"></div>
       </section>
     </div>
-    <script src="/static/app.js?v=3"></script>
+    <script src="/static/app.js?v=4"></script>
   </body>
 </html>

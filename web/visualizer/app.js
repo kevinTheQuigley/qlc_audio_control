@@ -11,6 +11,8 @@
   const switchToggle = document.getElementById("switchToggle");
   const autoReanchorToggle = document.getElementById("autoReanchorToggle");
   const lockoutBeatsEl = document.getElementById("lockoutBeats");
+  const dropOffsetSlider = document.getElementById("dropOffsetSlider");
+  const dropOffsetVal = document.getElementById("dropOffsetVal");
 
   let ws;
   let reconnectTimer;
@@ -269,6 +271,15 @@
     ) {
       lockoutBeatsEl.value = String(data.reanchor_lockout_beats);
     }
+    if (
+      dropOffsetSlider &&
+      data.drop_flash_offset !== undefined &&
+      document.activeElement !== dropOffsetSlider
+    ) {
+      var intVal = Math.round(data.drop_flash_offset * 100);
+      dropOffsetSlider.value = String(intVal);
+      setOffsetLabel(intVal);
+    }
   }
 
   if (autoReanchorToggle) {
@@ -288,6 +299,26 @@
       send({ type: "phrase_settings", reanchor_lockout_beats: n });
     });
   }
+  function setOffsetLabel(intVal) {
+    if (!dropOffsetVal) return;
+    var seconds = intVal / 100;
+    var sign = seconds > 0 ? "+" : "";
+    dropOffsetVal.textContent = sign + seconds.toFixed(2) + " s";
+    dropOffsetVal.className =
+      "offset-val" +
+      (seconds < 0 ? " offset-early" : seconds > 0 ? " offset-late" : "");
+  }
+
+  if (dropOffsetSlider) {
+    dropOffsetSlider.addEventListener("input", function () {
+      setOffsetLabel(parseInt(dropOffsetSlider.value, 10));
+    });
+    dropOffsetSlider.addEventListener("change", function () {
+      var seconds = parseInt(dropOffsetSlider.value, 10) / 100;
+      send({ type: "drop_flash_offset", offset: seconds });
+    });
+  }
+
   if (switchToggle) {
     switchToggle.addEventListener("change", function () {
       console.info(

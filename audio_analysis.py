@@ -64,6 +64,26 @@ class AudioAnalyser:
                 result.append((index, str(device["name"])))
         return result
 
+    def measure_rms(self, duration_seconds: float = 1.5) -> float:
+        """Capture audio briefly and return mean RMS amplitude. Returns 0.0 on error or silence."""
+        rms_values: List[float] = []
+
+        def collect(indata: np.ndarray, frames: int, time_info, status) -> None:  # type: ignore[no-untyped-def]
+            if frames > 0:
+                mono = self._to_mono(indata).astype(np.float32)
+                rms_values.append(float(np.sqrt(np.mean(mono ** 2))))
+
+        try:
+            with self._open_input_stream(collect):
+                sd.sleep(int(duration_seconds * 1000))
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.debug("measure_rms failed for device %r: %s", self.device, exc)
+            return 0.0
+
+        if not rms_values:
+            return 0.0
+        return float(np.mean(rms_values))
+
     def calibrate(self, duration_seconds: int) -> Dict[str, Dict[str, float]]:
         LOGGER.info("Calibrating audio baselines for %ss...", duration_seconds)
         captured: List[Dict[str, float]] = []

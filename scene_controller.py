@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import queue
+import random
 import threading
 import time
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from qlc_client import QLCClient
 
@@ -20,17 +21,28 @@ class SceneController:
     def __init__(self, qlc_client: QLCClient, config: Dict) -> None:
         self.qlc_client = qlc_client
         self.config = config
-        self.current_scene = None
+        self.current_scene: Optional[str] = None
+        self._current_scene_id: Optional[int] = None
         self.last_change_time = 0.0
         self.last_result: Dict = {}
-        self._last_strobe_beat = -1
         self._last_bass_energy = 0.0
         self._pending_scene = "ambient"
 
         self.thresholds = config["thresholds"]
-        self.scenes = config["scenes"]
+
+        # Parse scenes config: extract zero scene and build variant lists per type.
+        scenes_cfg = config["scenes"]
+        self._zero_scene_id: int = int(scenes_cfg.get("zero", 0))
+        self.scenes: Dict[str, List[int]] = {
+            name: ([int(x) for x in ids] if isinstance(ids, list) else [int(ids)])
+            for name, ids in scenes_cfg.items()
+            if name != "zero"
+        }
+
         self.cooldown = float(config.get("scene_change_cooldown", 2.0))
-        self.strobe_cfg = config.get("strobe", {"enabled": False, "every_n_beats": 8})
+        drop_flash_cfg = config.get("drop_flash", {})
+        self._drop_flash_hold = float(drop_flash_cfg.get("hold_seconds", 0.1))
+
         self.phrase_cfg = config.get("phrase_sync", {})
         self.beats_per_bar = max(1, int(self.phrase_cfg.get("beats_per_bar", 4)))
         self.bars_per_phrase = max(1, int(self.phrase_cfg.get("bars_per_phrase", 16)))
@@ -43,10 +55,12 @@ class SceneController:
             self.phrase_cfg.get("automatic_reanchor", True)
         )
         self.phrase_start_beat = 0
-        # Only automatic (transient) re-anchors respect this lockout; manual never does.
         self.next_allowed_automatic_reanchor_beat = 0
         self._last_logged_phrase_start = -1
-        self._scene_priority = {"ambient": 0, "build": 1, "drop": 2}
+        self._drop_flash_offset: float = 0.0  # seconds; negative = anticipate next beat
+        self._current_bpm: float = 0.0
+
+        self._scene_priority = {"ambient": 0, "build": 1, "drop": 2, "random": 3}
         self._phrase_scene_votes = {"ambient": 0, "build": 0, "drop": 0}
         self._viz_command_queue: queue.SimpleQueue[Dict[str, Any]] = queue.SimpleQueue()
         self._viz_snapshot: Dict[str, Any] = {}
@@ -61,6 +75,8 @@ class SceneController:
         absolute_beat_count = int(result.get("beat_count", 0))
         self._last_absolute_beat = absolute_beat_count
         is_beat = bool(result.get("is_beat", False))
+
+        self._current_bpm = float(result.get("bpm", 0.0))
 
         self._drain_visualizer_commands(absolute_beat_count, now)
 
@@ -83,16 +99,13 @@ class SceneController:
                 if now - self.last_change_time >= self.cooldown:
                     if self._pending_scene != self.current_scene:
                         self._switch_scene(self._pending_scene, now)
-                # Start a new phrase decision window from the current scene.
                 self._pending_scene = self.current_scene or "ambient"
                 self._reset_phrase_votes()
 
-        # Expose a phrase-relative beat counter (resets every phrase start)
-        # so the status line can reflect phrase progress instead of absolute beats.
         phrase_beat = max(0, absolute_beat_count - self.phrase_start_beat)
         result["beat_count"] = phrase_beat
 
-        self._maybe_trigger_strobe(absolute_beat_count, is_beat, bass_energy)
+        self._maybe_flash_drop_on_beat(is_beat)
         self._last_bass_energy = bass_energy
 
         self._viz_snapshot = self._build_visualizer_snapshot(
@@ -100,13 +113,10 @@ class SceneController:
         )
 
     def get_visualizer_snapshot(self) -> Dict[str, Any]:
-        # Drain UI commands here too so re-anchor works even if audio callbacks stall briefly.
         self._drain_visualizer_commands(self._last_absolute_beat, time.time())
         if self._viz_snapshot:
             out = dict(self._viz_snapshot)
         else:
-            # Before the first audio frame, still return a full payload so the UI can render
-            # and manual re-anchor commands are not "lost" behind an empty broadcast.
             dummy = {"bands": {}, "bpm": 0.0, "is_beat": False}
             phrase_beat = max(0, self._last_absolute_beat - self.phrase_start_beat)
             out = self._build_visualizer_snapshot(
@@ -135,7 +145,11 @@ class SceneController:
                     break
         for cmd in batch:
             typ = cmd.get("type")
-            if typ == "phrase_settings":
+            if typ == "drop_flash_offset":
+                raw = float(cmd.get("offset", 0.0))
+                self._drop_flash_offset = max(-0.6, min(0.6, raw))
+                LOGGER.info("Drop flash offset set to %.2fs", self._drop_flash_offset)
+            elif typ == "phrase_settings":
                 self._apply_phrase_settings(cmd)
             elif typ == "reanchor":
                 LOGGER.info(
@@ -198,11 +212,6 @@ class SceneController:
                 absolute_beat,
                 scene_name,
             )
-            return
-
-        if scene_name == "strobe":
-            self._trigger_strobe_pulse("manual UI")
-            LOGGER.info("Manual re-anchor at beat %s with strobe pulse.", absolute_beat)
 
     def _apply_manual_phrase_anchor(self, absolute_beat: int) -> None:
         """Reset phrase grid for manual control only (phrase beat 1 on this absolute beat)."""
@@ -223,9 +232,10 @@ class SceneController:
         else:
             phrase_mod = 0
         return {
-            "scenes": {name: int(sid) for name, sid in self.scenes.items()},
+            "scenes": {name: ids for name, ids in self.scenes.items()},
             "phrase_scenes": list(self._scene_priority.keys()),
             "current_scene": self.current_scene,
+            "current_scene_id": self._current_scene_id,
             "pending_scene": self._pending_scene,
             "bands": dict(bands),
             "bpm": float(result.get("bpm", 0.0)),
@@ -243,18 +253,44 @@ class SceneController:
             "automatic_reanchor": self.automatic_reanchor,
             "reanchor_lockout_beats": int(self.reanchor_lockout_beats),
             "bars_per_phrase": int(self.bars_per_phrase),
+            "drop_flash_offset": self._drop_flash_offset,
         }
 
-    def _trigger_strobe_pulse(self, reason: str) -> None:
-        strobe_id = int(self.scenes["strobe"])
-        self.qlc_client.trigger_scene(strobe_id)
-        LOGGER.info("Triggered strobe (%s)", reason)
+    def _maybe_flash_drop_on_beat(self, is_beat: bool) -> None:
+        """On each beat during a drop scene, flash the chosen variant then return to zero.
 
-        def stop_soon() -> None:
-            time.sleep(0.5)
-            self.qlc_client.stop_scene(strobe_id)
+        Positive offset adds a delay before the flash fires.
+        Negative offset anticipates the *next* beat by scheduling the flash at
+        (beat_period + offset) seconds from now — so the flash lands slightly
+        before the next detected beat, compensating for system latency.
+        """
+        if self.current_scene != "drop" or not is_beat or self._current_scene_id is None:
+            return
 
-        threading.Thread(target=stop_soon, name="strobe-stop", daemon=True).start()
+        scene_id = self._current_scene_id
+        hold = self._drop_flash_hold
+        offset = self._drop_flash_offset
+
+        if offset >= 0:
+            delay = offset
+        else:
+            # Negative offset: fire ahead of the next predicted beat.
+            bpm = self._current_bpm
+            if bpm > 0:
+                beat_period = 60.0 / bpm
+                delay = max(0.0, beat_period + offset)
+            else:
+                delay = 0.0  # BPM unknown; fire immediately
+
+        def do_flash() -> None:
+            if delay > 0:
+                time.sleep(delay)
+            LOGGER.debug("Drop flash: triggered scene %s (offset=%.2fs)", scene_id, offset)
+            self.qlc_client.trigger_scene(scene_id)
+            time.sleep(hold)
+            self.qlc_client.stop_scene(scene_id)
+
+        threading.Thread(target=do_flash, name="drop-flash", daemon=True).start()
 
     @staticmethod
     def _scene_pick_energy(result: Dict) -> float:
@@ -272,27 +308,49 @@ class SceneController:
         return "ambient"
 
     def _switch_scene(self, target_scene_name: str, now: float) -> None:
-        target_scene_id = int(self.scenes[target_scene_name])
+        variants = self.scenes.get(target_scene_name, [])
+        if not variants:
+            LOGGER.warning("No scene variants configured for %r", target_scene_name)
+            return
+
+        target_scene_id = random.choice(variants)
+
+        # Stop all variants of the current scene type.
         if self.current_scene is not None:
-            current_scene_id = int(self.scenes[self.current_scene])
-            if self.qlc_client.stop_scene(current_scene_id):
-                LOGGER.info("Stopped scene: %s (%s)", self.current_scene, current_scene_id)
-            else:
-                LOGGER.warning(
-                    "QLC+ stop_scene failed for %s (id=%s); check connection.",
-                    self.current_scene,
-                    current_scene_id,
-                )
+            for sid in self.scenes.get(self.current_scene, []):
+                self.qlc_client.stop_scene(sid)
+            # If leaving drop, also stop the zero scene base.
+            if self.current_scene == "drop":
+                self.qlc_client.stop_scene(self._zero_scene_id)
+                LOGGER.info("Stopped zero scene (leaving drop)")
+
+        if target_scene_name == "drop":
+            # For drop: run zero scene as the base; the drop variant flashes on beats.
+            self.qlc_client.trigger_scene(self._zero_scene_id)
+            self.current_scene = target_scene_name
+            self._current_scene_id = target_scene_id
+            self.last_change_time = now
+            LOGGER.info(
+                "Switched to drop scene: variant %s (zero base active, flashing on beats)",
+                target_scene_id,
+            )
+            return
+
+        # For all other scene types: trigger the chosen variant directly.
         if not self.qlc_client.trigger_scene(target_scene_id):
             LOGGER.warning(
-                "QLC+ trigger_scene failed for %s (id=%s); scene not changed in app.",
+                "QLC+ trigger_scene failed for %s (id=%s); scene not changed.",
                 target_scene_name,
                 target_scene_id,
             )
             return
+
         self.current_scene = target_scene_name
+        self._current_scene_id = target_scene_id
         self.last_change_time = now
-        LOGGER.info("Switched to scene: %s (%s)", target_scene_name, target_scene_id)
+        LOGGER.info(
+            "Switched to scene: %s variant %s", target_scene_name, target_scene_id
+        )
 
     def _automatic_reanchor_phrase(self, beat_count: int, bass_energy: float) -> None:
         """Realign phrase on bass transients; gated by reanchor_lockout_beats only."""
@@ -318,7 +376,7 @@ class SceneController:
 
     def _accumulate_phrase_votes(self, target_scene_name: str, is_beat: bool) -> None:
         """Collect phrase-level votes so scene can move back down from drop."""
-        if is_beat:
+        if is_beat and target_scene_name in self._phrase_scene_votes:
             self._phrase_scene_votes[target_scene_name] += 1
 
     def _select_phrase_scene(self) -> str:
@@ -357,25 +415,3 @@ class SceneController:
             self.phrase_start_beat,
             self.bars_per_phrase,
         )
-
-    def _maybe_trigger_strobe(
-        self, absolute_beat_count: int, is_beat: bool, bass_energy: float
-    ) -> None:
-        if not self.strobe_cfg.get("enabled", False):
-            return
-        if self.current_scene != "drop":
-            return
-        if bass_energy < float(self.thresholds["drop"]):
-            return
-        if not is_beat:
-            return
-
-        interval = max(1, int(self.strobe_cfg.get("every_n_beats", 8)))
-        if (
-            absolute_beat_count == self._last_strobe_beat
-            or absolute_beat_count % interval != 0
-        ):
-            return
-
-        self._last_strobe_beat = absolute_beat_count
-        self._trigger_strobe_pulse(f"beat {absolute_beat_count}")

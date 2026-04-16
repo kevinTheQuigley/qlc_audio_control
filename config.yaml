@@ -2,7 +2,7 @@ qlc:
   host: localhost
   port: 9999
 audio:
-  device: 3
+  device: 7
   samplerate: 48000
   hop_size: 512
   channels: 1
@@ -32,13 +32,29 @@ phrase_sync:
   reanchor_lockout_beats: 64
   automatic_reanchor: true
 scenes:
-  ambient: 1
-  build: 2
-  drop: 3
-  strobe: 4
-strobe:
-  enabled: true
-  every_n_beats: 8
+  zero: 0
+  ambient:
+  - 1
+  - 2
+  - 3
+  - 4
+  build:
+  - 5
+  - 6
+  - 7
+  - 8
+  drop:
+  - 9
+  - 10
+  - 11
+  - 12
+  random:
+  - 13
+  - 14
+  - 15
+  - 16
+drop_flash:
+  hold_seconds: 0.1
 visualizer:
   enabled: true
   host: 127.0.0.1

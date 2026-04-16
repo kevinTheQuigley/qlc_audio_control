@@ -342,3 +342,48 @@ button.reanchor:active {
   color: var(--text);
   font-style: normal;
 }
+
+.offset-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+}
+
+.offset-edge-label {
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
+  min-width: 3rem;
+}
+
+.offset-edge-right {
+  text-align: right;
+}
+
+.offset-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+  cursor: pointer;
+  height: 4px;
+}
+
+.offset-val-row {
+  text-align: center;
+  margin-top: 0.5rem;
+}
+
+.offset-val {
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.offset-val.offset-early {
+  color: var(--active);
+}
+
+.offset-val.offset-late {
+  color: var(--warn);
+}

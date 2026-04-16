@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import csv
 import logging
 import os
 import sys
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 
 import yaml
 
@@ -81,6 +82,107 @@ def resolve_audio_device(config: Dict, analyser: AudioAnalyser) -> None:
     logger.info("Saved audio.device=%r to %s", selected, CONFIG_PATH)
 
 
+AUDIODUD_PATH = Path("audiodud.csv")
+
+
+def load_dud_devices() -> List[str]:
+    """Return lowercased device-name substrings that should never be selected."""
+    if not AUDIODUD_PATH.is_file():
+        return []
+    duds: List[str] = []
+    with AUDIODUD_PATH.open(newline="", encoding="utf-8") as fh:
+        reader = csv.reader(fh)
+        for i, row in enumerate(reader):
+            if i == 0:
+                continue  # skip header row
+            if row and row[0].strip():
+                duds.append(row[0].strip().lower())
+    return duds
+
+
+def is_dud_device(dev_name: str, duds: List[str]) -> bool:
+    """Return True if dev_name contains any dud substring (case-insensitive)."""
+    lower = dev_name.lower()
+    return any(dud in lower for dud in duds)
+
+
+def _resolve_device_name(current_device: object, available: List[tuple]) -> str:
+    """Return the string name for a device specified by index or name."""
+    if isinstance(current_device, str):
+        return current_device
+    for idx, name in available:
+        if idx == current_device:
+            return name
+    return ""
+
+
+def find_active_audio_device(
+    config: Dict, analyser: AudioAnalyser, probe_seconds: float = 1.5
+) -> None:
+    """Switch away from silent or dud devices to the first input device with signal."""
+    logger = logging.getLogger(__name__)
+    rms_threshold = 1e-4  # float32 audio; below this is treated as digital silence
+    duds = load_dud_devices()
+    if duds:
+        logger.info("Dud device list: %s", duds)
+
+    current_device = analyser.device
+    available = analyser.get_available_devices()
+    current_name = _resolve_device_name(current_device, available)
+
+    # Check the dud list before spending time probing the device.
+    if current_name and is_dud_device(current_name, duds):
+        logger.warning(
+            "Configured device %r (%r) is on the dud list. Scanning for alternative...",
+            current_device,
+            current_name,
+        )
+    else:
+        rms = analyser.measure_rms(probe_seconds)
+        logger.info("Audio device %r: RMS=%.6f", current_device, rms)
+        if rms >= rms_threshold:
+            return  # current device is live and not a dud
+        logger.warning(
+            "Audio device %r appears silent (RMS=%.6f). Scanning for an active device...",
+            current_device,
+            rms,
+        )
+
+    for dev_idx, dev_name in available:
+        # Skip the device we already assessed.
+        already_tried = (
+            (isinstance(current_device, int) and dev_idx == current_device)
+            or (isinstance(current_device, str) and dev_name == current_device)
+        )
+        if already_tried:
+            continue
+
+        if is_dud_device(dev_name, duds):
+            logger.info("Skipping dud device [%s] %s", dev_idx, dev_name)
+            continue
+
+        logger.info("Probing device [%s] %s ...", dev_idx, dev_name)
+        analyser.device = dev_idx
+        rms = analyser.measure_rms(probe_seconds)
+        logger.info("  RMS=%.6f", rms)
+
+        if rms >= rms_threshold:
+            logger.info(
+                "Switched to active audio device: [%s] %s", dev_idx, dev_name
+            )
+            config["audio"]["device"] = dev_idx
+            save_config(CONFIG_PATH, config)
+            return
+
+    # Nothing found — restore original and warn; the user may need to intervene.
+    analyser.device = current_device
+    logger.warning(
+        "No audio device with signal found. Continuing with %r. "
+        "Check that audio is playing and the correct device is connected.",
+        current_device,
+    )
+
+
 def print_visual_input_banner(config: Dict) -> None:
     """Print which audio capture device is selected (shown as Visual Input)."""
     import sounddevice as sd
@@ -145,6 +247,7 @@ def main() -> int:
         logger.error("Audio device setup failed: %s", exc)
         return 1
 
+    find_active_audio_device(config, analyser)
     print_visual_input_banner(config)
 
     qlc_cfg = config["qlc"]
@@ -234,7 +337,13 @@ def main() -> int:
         if viz_stop is not None:
             viz_stop.set()
         print()
-        qlc_client.stop_all_scenes([int(v) for v in config["scenes"].values()])
+        all_scene_ids: list[int] = []
+        for v in config["scenes"].values():
+            if isinstance(v, list):
+                all_scene_ids.extend(int(x) for x in v)
+            else:
+                all_scene_ids.append(int(v))
+        qlc_client.stop_all_scenes(all_scene_ids)
         qlc_client.close()
 
     return 0
